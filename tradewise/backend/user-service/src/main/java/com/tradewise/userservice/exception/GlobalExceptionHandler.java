@@ -56,6 +56,22 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(body);
     }
 
+    /**
+     * Spring MVC errors that already carry a client-error status (unknown path, unsupported method,
+     * missing parameter...) keep it instead of being reported as a 500.
+     */
+    @ExceptionHandler(jakarta.servlet.ServletException.class)
+    public ResponseEntity<ErrorResponse> framework(jakarta.servlet.ServletException ex, HttpServletRequest req) {
+        if (ex instanceof org.springframework.web.ErrorResponse errorResponse) {
+            HttpStatus status = HttpStatus.resolve(errorResponse.getStatusCode().value());
+            if (status != null && status.is4xxClientError()) {
+                String detail = errorResponse.getBody().getDetail();
+                return build(status, detail != null ? detail : status.getReasonPhrase(), req);
+            }
+        }
+        return handleUnexpected(ex, req);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleUnexpected(Exception ex, HttpServletRequest request) {
         log.error("Unhandled error on {}", request.getRequestURI(), ex);

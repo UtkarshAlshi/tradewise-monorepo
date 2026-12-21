@@ -38,7 +38,7 @@ public class PortfolioService {
                 .userEmail(userEmail)
                 .build();
 
-        return toResponse(portfolioRepository.save(portfolio));
+        return toResponse(portfolioRepository.saveAndFlush(portfolio));
     }
 
     @Transactional(readOnly = true)
