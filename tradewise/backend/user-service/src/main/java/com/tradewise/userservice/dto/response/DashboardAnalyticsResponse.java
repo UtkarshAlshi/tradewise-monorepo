@@ -1,61 +1,42 @@
 package com.tradewise.userservice.dto.response;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.util.List;
 
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
 public class DashboardAnalyticsResponse {
+    /** Current market value of all holdings (falls back to cost when no live price is known). */
     private double totalBalance;
+    /** Total amount paid for all holdings. */
+    private double totalInvested;
+    /** totalBalance - totalInvested. */
+    private double unrealizedProfitLoss;
+    /** Unrealized P/L as a percentage of the amount invested. */
     private double balanceChangePercent;
+    private int totalStrategies;
     private int activeStrategies;
     private int pausedStrategies;
     private int totalPortfolios;
+    private int totalAssets;
     private int unreadNotifications;
+    /** Number of holdings valued with a live market price (others use their purchase price). */
+    private int pricedAssets;
     private List<PortfolioGrowthPoint> portfolioGrowth;
 
-    public DashboardAnalyticsResponse(double totalBalance, double balanceChangePercent, int activeStrategies, int pausedStrategies, int totalPortfolios, int unreadNotifications, List<PortfolioGrowthPoint> portfolioGrowth) {
-        this.totalBalance = totalBalance;
-        this.balanceChangePercent = balanceChangePercent;
-        this.activeStrategies = activeStrategies;
-        this.pausedStrategies = pausedStrategies;
-        this.totalPortfolios = totalPortfolios;
-        this.unreadNotifications = unreadNotifications;
-        this.portfolioGrowth = portfolioGrowth;
-    }
-
-    // Getters and Setters
-    public double getTotalBalance() { return totalBalance; }
-    public void setTotalBalance(double totalBalance) { this.totalBalance = totalBalance; }
-
-    public double getBalanceChangePercent() { return balanceChangePercent; }
-    public void setBalanceChangePercent(double balanceChangePercent) { this.balanceChangePercent = balanceChangePercent; }
-
-    public int getActiveStrategies() { return activeStrategies; }
-    public void setActiveStrategies(int activeStrategies) { this.activeStrategies = activeStrategies; }
-
-    public int getPausedStrategies() { return pausedStrategies; }
-    public void setPausedStrategies(int pausedStrategies) { this.pausedStrategies = pausedStrategies; }
-
-    public int getTotalPortfolios() { return totalPortfolios; }
-    public void setTotalPortfolios(int totalPortfolios) { this.totalPortfolios = totalPortfolios; }
-
-    public int getUnreadNotifications() { return unreadNotifications; }
-    public void setUnreadNotifications(int unreadNotifications) { this.unreadNotifications = unreadNotifications; }
-
-    public List<PortfolioGrowthPoint> getPortfolioGrowth() { return portfolioGrowth; }
-    public void setPortfolioGrowth(List<PortfolioGrowthPoint> portfolioGrowth) { this.portfolioGrowth = portfolioGrowth; }
-
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
     public static class PortfolioGrowthPoint {
+        /** Month in yyyy-MM format. */
         private String date;
+        /** Cumulative capital invested up to and including this month. */
         private double value;
-
-        public PortfolioGrowthPoint(String date, double value) {
-            this.date = date;
-            this.value = value;
-        }
-
-        public String getDate() { return date; }
-        public void setDate(String date) { this.date = date; }
-
-        public double getValue() { return value; }
-        public void setValue(double value) { this.value = value; }
     }
 }

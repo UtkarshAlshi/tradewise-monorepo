@@ -37,24 +37,48 @@ public class MarketDataBroker {
     @Value("${tradewise.app.finnhub.websocket.url}")
     private String finnhubWsUrl;
 
+    @Value("${tradewise.app.finnhub.enabled:true}")
+    private boolean enabled;
+
     private final ObjectMapper objectMapper;
     private final KafkaTemplate<String, StockPriceUpdate> kafkaTemplate;
-    private final ScheduledExecutorService reconnectExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final LivePriceStore livePriceStore;
+    private final ScheduledExecutorService reconnectExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "finnhub-reconnect");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private volatile WebSocketClient webSocketClient;
+    private volatile boolean shuttingDown = false;
+    private volatile int reconnectAttempts = 0;
 
     public MarketDataBroker(ObjectMapper objectMapper,
-                            KafkaTemplate<String, StockPriceUpdate> kafkaTemplate) {
+                            KafkaTemplate<String, StockPriceUpdate> kafkaTemplate,
+                            LivePriceStore livePriceStore) {
         this.objectMapper = objectMapper;
         this.kafkaTemplate = kafkaTemplate;
+        this.livePriceStore = livePriceStore;
     }
 
     @PostConstruct
     public void connect() {
+        if (!enabled) {
+            logger.info("Finnhub streaming disabled (tradewise.app.finnhub.enabled=false)");
+            return;
+        }
+        if (finnhubApiKey == null || finnhubApiKey.isBlank()) {
+            logger.warn("FINNHUB_API_KEY is not set. Live price streaming is disabled; "
+                    + "prices fall back to AlphaVantage quotes.");
+            return;
+        }
         connectToFinnhub();
     }
 
     private void connectToFinnhub() {
+        if (shuttingDown) {
+            return;
+        }
         try {
             URI uri = new URI(finnhubWsUrl + "?token=" + finnhubApiKey);
 
@@ -62,6 +86,7 @@ public class MarketDataBroker {
                 @Override
                 public void onOpen(ServerHandshake handshakedata) {
                     logger.info("Connected to Finnhub WebSocket");
+                    reconnectAttempts = 0;
                     for (String symbol : SYMBOLS_TO_SUBSCRIBE) {
                         String subscribeMessage = String.format("{\"type\":\"subscribe\",\"symbol\":\"%s\"}", symbol);
                         logger.info("Subscribing to {}", symbol);
@@ -96,7 +121,7 @@ public class MarketDataBroker {
 
                 @Override
                 public void onError(Exception ex) {
-                    logger.error("Finnhub WebSocket error", ex);
+                    logger.error("Finnhub WebSocket error: {}", ex.getMessage());
                 }
             };
 
@@ -109,13 +134,20 @@ public class MarketDataBroker {
     }
 
     private void scheduleReconnect() {
+        if (shuttingDown || reconnectExecutor.isShutdown()) {
+            return;
+        }
+        // Exponential backoff capped at 5 minutes, so a bad key or outage does not hammer Finnhub.
+        long delaySeconds = Math.min(300, 10L * (1L << Math.min(reconnectAttempts, 5)));
+        reconnectAttempts++;
         reconnectExecutor.schedule(() -> {
-            logger.info("Attempting Finnhub reconnect...");
+            logger.info("Attempting Finnhub reconnect (attempt {})...", reconnectAttempts);
             connectToFinnhub();
-        }, 10, TimeUnit.SECONDS);
+        }, delaySeconds, TimeUnit.SECONDS);
     }
 
     private void broadcastPrice(String symbol, BigDecimal price) {
+        livePriceStore.update(symbol, price);
         StockPriceUpdate update = new StockPriceUpdate(symbol, price);
         kafkaTemplate.send("price-updates", symbol, update);
         logger.debug("Published price update to Kafka: {} -> {}", symbol, price);
@@ -123,6 +155,7 @@ public class MarketDataBroker {
 
     @PreDestroy
     public void shutdown() {
+        shuttingDown = true;
         try {
             if (webSocketClient != null) {
                 webSocketClient.close();

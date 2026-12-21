@@ -2,14 +2,31 @@ networks:
   tradewise-net:
     driver: bridge
 
+# Shared settings. Values come from tradewise/.env (copy .env.example) or the shell.
+x-jwt: &jwt
+  JWT_SECRET: '${JWT_SECRET:-EaW7nZJ3p6v9y$$B&E)H@McQfTjWnZr4u7x!A%D*G-KaPdSgUkXp2s5v8y/B?E(H+}'
+
+x-db: &db
+  SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-tradewise_user}
+  SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-tradewise_pass}
+
+x-service-urls: &service-urls
+  USER_SERVICE_URL: http://user-service:8081
+  PORTFOLIO_SERVICE_URL: http://portfolio-service:8082
+  STRATEGY_SERVICE_URL: http://strategy-service:8083
+  MARKET_DATA_SERVICE_URL: http://market-data-service:8084
+  BACKTESTING_SERVICE_URL: http://backtesting-service:8085
+  NOTIFICATION_SERVICE_URL: http://notification-service:8086
+  LEADERBOARD_SERVICE_URL: http://leaderboard-service:8087
+
 services:
   postgres:
     image: postgres:15
     networks:
       - tradewise-net
     environment:
-      POSTGRES_USER: tradewise_user
-      POSTGRES_PASSWORD: tradewise_pass
+      POSTGRES_USER: ${POSTGRES_USER:-tradewise_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tradewise_pass}
       POSTGRES_DB: tradewise_db
     ports:
       - "5433:5432"
@@ -17,13 +34,13 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tradewise_user -d tradewise_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tradewise_user} -d tradewise_db"]
       interval: 10s
       timeout: 5s
       retries: 10
 
   kafka:
-    image: confluentinc/cp-kafka:latest
+    image: confluentinc/cp-kafka:7.7.1
     networks:
       - tradewise-net
     ports:
@@ -31,6 +48,7 @@ services:
     environment:
       KAFKA_PROCESS_ROLES: 'broker,controller'
       KAFKA_NODE_ID: 1
+      CLUSTER_ID: 'q1Sh-9_ISia_zwGINzRvyQ'
       KAFKA_CONTROLLER_QUORUM_VOTERS: '1@kafka:29093'
       KAFKA_LISTENERS: 'PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092'
       KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092'
@@ -39,6 +57,8 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
       KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
     healthcheck:
@@ -47,39 +67,37 @@ services:
       timeout: 10s
       retries: 10
 
+  # The gateway is the only service published to the host. Every other service trusts the
+  # X-User-Email header set by the gateway, so they must not be reachable directly.
   api-gateway:
     build: ./backend/api-gateway
     networks:
       - tradewise-net
     ports:
       - "8000:8000"
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8000
+      <<: [*jwt, *service-urls]
+      SERVER_PORT: 8000
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
     depends_on:
-      user-service:
-        condition: service_started
-      portfolio-service:
-        condition: service_started
-      strategy-service:
-        condition: service_started
-      market-data-service:
-        condition: service_started
-      backtesting-service:
-        condition: service_started
-      notification-service:
-        condition: service_started
-      leaderboard-service:
-        condition: service_started
+      - user-service
+      - portfolio-service
+      - strategy-service
+      - market-data-service
+      - backtesting-service
+      - notification-service
+      - leaderboard-service
 
   user-service:
     build: ./backend/user-service
     networks:
       - tradewise-net
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8081
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/tradewise_user_db
-      - SPRING_DATASOURCE_USERNAME=tradewise_user
-      - SPRING_DATASOURCE_PASSWORD=tradewise_pass
+      <<: [*jwt, *db, *service-urls]
+      SERVER_PORT: 8081
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/tradewise_user_db
     depends_on:
       postgres:
         condition: service_healthy
@@ -88,11 +106,11 @@ services:
     build: ./backend/portfolio-service
     networks:
       - tradewise-net
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8082
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/tradewise_portfolio_db
-      - SPRING_DATASOURCE_USERNAME=tradewise_user
-      - SPRING_DATASOURCE_PASSWORD=tradewise_pass
+      <<: *db
+      SERVER_PORT: 8082
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/tradewise_portfolio_db
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,11 +119,11 @@ services:
     build: ./backend/strategy-service
     networks:
       - tradewise-net
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8083
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/tradewise_strategy_db
-      - SPRING_DATASOURCE_USERNAME=tradewise_user
-      - SPRING_DATASOURCE_PASSWORD=tradewise_pass
+      <<: *db
+      SERVER_PORT: 8083
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/tradewise_strategy_db
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,11 +132,14 @@ services:
     build: ./backend/market-data-service
     networks:
       - tradewise-net
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8084
-      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
-      - FINNHUB_API_KEY=d43mb5pr01qvet2pnvtgd43mb5pr01qvet2pnvu0
-      - ALPHAVANTAGE_API_KEY=demo
+      SERVER_PORT: 8084
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # Optional: live prices over WebSocket. Leave empty to disable streaming.
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY:-}
+      # "demo" only works for IBM. Get a free key at alphavantage.co.
+      ALPHAVANTAGE_API_KEY: ${ALPHAVANTAGE_API_KEY:-demo}
     depends_on:
       kafka:
         condition: service_healthy
@@ -127,14 +148,13 @@ services:
     build: ./backend/notification-service
     networks:
       - tradewise-net
-    ports:
-      - "8086:8086"
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8086
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/tradewise_notification_db
-      - SPRING_DATASOURCE_USERNAME=tradewise_user
-      - SPRING_DATASOURCE_PASSWORD=tradewise_pass
-      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      <<: [*db, *service-urls]
+      SERVER_PORT: 8086
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/tradewise_notification_db
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -145,33 +165,25 @@ services:
     build: ./backend/backtesting-service
     networks:
       - tradewise-net
-    ports:
-      - "8085:8085"
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8085
-      - STRATEGY_SERVICE_HOST=strategy-service:8083
-      - MARKET_DATA_SERVICE_HOST=market-data-service:8084
+      <<: *service-urls
+      SERVER_PORT: 8085
     depends_on:
-      strategy-service:
-        condition: service_started
-      market-data-service:
-        condition: service_started
+      - strategy-service
+      - market-data-service
 
   leaderboard-service:
     build: ./backend/leaderboard-service
     networks:
       - tradewise-net
-    ports:
-      - "8087:8087"
+    restart: unless-stopped
     environment:
-      - SERVER_PORT=8087
-      - PORTFOLIO_SERVICE_URL=http://portfolio-service:8082
-      - MARKET_DATA_SERVICE_URL=http://market-data-service:8084
+      <<: *service-urls
+      SERVER_PORT: 8087
     depends_on:
-      portfolio-service:
-        condition: service_started
-      market-data-service:
-        condition: service_started
+      - portfolio-service
+      - market-data-service
 
 volumes:
   postgres_data:

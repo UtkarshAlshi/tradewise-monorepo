@@ -7,6 +7,8 @@ import com.tradewise.strategyservice.dto.response.StrategyResponse;
 import com.tradewise.strategyservice.dto.strategy.CreateStrategyRequest;
 import com.tradewise.strategyservice.dto.strategy.StrategyConditionDTO;
 import com.tradewise.strategyservice.dto.strategy.StrategyRuleDTO;
+import com.tradewise.strategyservice.exception.ForbiddenException;
+import com.tradewise.strategyservice.exception.ResourceNotFoundException;
 import com.tradewise.strategyservice.model.Strategy;
 import com.tradewise.strategyservice.model.StrategyCondition;
 import com.tradewise.strategyservice.model.StrategyRule;
@@ -37,14 +39,21 @@ public class StrategyService {
         Strategy strategy = new Strategy();
         strategy.setUserEmail(userEmail);
         strategy.setName(request.getName().trim());
-        strategy.setDescription(request.getDescription());
+        strategy.setDescription(request.getDescription() == null || request.getDescription().isBlank()
+                ? null : request.getDescription().trim());
+
+        if (request.getRules() == null || request.getRules().isEmpty()) {
+            throw new IllegalArgumentException("A strategy needs at least one rule");
+        }
 
         List<StrategyRule> rules = new ArrayList<>();
-        if (request.getRules() != null) {
-            for (StrategyRuleDTO ruleDTO : request.getRules()) {
-                StrategyRule rule = mapRule(ruleDTO, strategy);
-                rules.add(rule);
-            }
+        for (StrategyRuleDTO ruleDTO : request.getRules()) {
+            rules.add(mapRule(ruleDTO, strategy));
+        }
+
+        // Without an entry (BUY) rule a strategy can never open a position, so it cannot be backtested or monitored.
+        if (rules.stream().noneMatch(rule -> "BUY".equals(rule.getAction()))) {
+            throw new IllegalArgumentException("A strategy needs at least one BUY rule");
         }
 
         strategy.setRules(rules);
@@ -53,28 +62,49 @@ public class StrategyService {
 
     @Transactional(readOnly = true)
     public List<StrategyResponse> getStrategiesByUser(String userEmail) {
-        return strategyRepository.findByUserEmail(userEmail)
+        return strategyRepository.findByUserEmailOrderByCreatedAtDesc(userEmail)
                 .stream()
-                .map(strategy -> new StrategyResponse(
-                        strategy.getId(),
-                        strategy.getName(),
-                        strategy.getDescription(),
-                        strategy.getCreatedAt(),
-                        strategy.getUserEmail()
-                ))
+                .map(StrategyService::toResponse)
                 .collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
     public InternalStrategyResponse getStrategyById(UUID strategyId, String userEmail) {
+        return toInternalResponse(findOwnedStrategy(strategyId, userEmail));
+    }
+
+    @Transactional
+    public void deleteStrategy(UUID strategyId, String userEmail) {
+        strategyRepository.delete(findOwnedStrategy(strategyId, userEmail));
+    }
+
+    private Strategy findOwnedStrategy(UUID strategyId, String userEmail) {
         Strategy strategy = strategyRepository.findById(strategyId)
-                .orElseThrow(() -> new RuntimeException("Strategy not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Strategy not found"));
 
-        if (!strategy.getUserEmail().equals(userEmail)) {
-            throw new RuntimeException("Access Denied");
+        if (!strategy.getUserEmail().equalsIgnoreCase(userEmail)) {
+            throw new ForbiddenException("You do not own this strategy");
         }
+        return strategy;
+    }
 
-        return toInternalResponse(strategy);
+    public static StrategyResponse toResponse(Strategy strategy) {
+        List<StrategyRule> rules = strategy.getRules() == null ? List.of() : strategy.getRules();
+        int buyRules = (int) rules.stream().filter(rule -> "BUY".equals(rule.getAction())).count();
+        int sellRules = (int) rules.stream().filter(rule -> "SELL".equals(rule.getAction())).count();
+        int conditions = rules.stream()
+                .mapToInt(rule -> rule.getConditions() == null ? 0 : rule.getConditions().size())
+                .sum();
+        return new StrategyResponse(
+                strategy.getId(),
+                strategy.getName(),
+                strategy.getDescription(),
+                strategy.getCreatedAt(),
+                strategy.getUserEmail(),
+                buyRules,
+                sellRules,
+                conditions
+        );
     }
 
     private StrategyRule mapRule(StrategyRuleDTO dto, Strategy strategy) {
@@ -128,10 +158,6 @@ public class StrategyService {
             validateNumeric(dto.getIndicatorBValue(), "indicatorBValue");
             condition.setIndicatorBValue(dto.getIndicatorBValue().trim());
             condition.setIndicatorBParams(new HashMap<>());
-
-            if (!Set.of("GREATER_THAN", "LESS_THAN").contains(operator)) {
-                throw new IllegalArgumentException("VALUE comparisons only support GREATER_THAN or LESS_THAN");
-            }
         } else {
             String indicatorB = normalizeUpper(dto.getIndicatorBValue(), "indicatorBValue");
             validateIndicator(indicatorB, "indicatorBValue");
@@ -183,6 +209,7 @@ public class StrategyService {
 
     private void validateIndicatorParams(String indicator, Map<String, String> params, String fieldName) {
         if ("PRICE".equals(indicator)) {
+            params.clear();
             return;
         }
 
@@ -191,14 +218,16 @@ public class StrategyService {
             throw new IllegalArgumentException(fieldName + ".period is required for indicator " + indicator);
         }
 
+        int period;
         try {
-            int period = Integer.parseInt(rawPeriod);
-            if (period <= 0) {
-                throw new IllegalArgumentException(fieldName + ".period must be > 0");
-            }
+            period = Integer.parseInt(rawPeriod.trim());
         } catch (NumberFormatException ex) {
             throw new IllegalArgumentException(fieldName + ".period must be a valid integer");
         }
+        if (period <= 0 || period > 500) {
+            throw new IllegalArgumentException(fieldName + ".period must be between 1 and 500");
+        }
+        params.put("period", String.valueOf(period));
     }
 
     private void validateNumeric(String value, String fieldName) {

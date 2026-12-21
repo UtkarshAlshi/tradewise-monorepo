@@ -3,32 +3,46 @@ package com.tradewise.leaderboardservice.service;
 import com.tradewise.leaderboardservice.dto.LeaderboardEntryResponse;
 import com.tradewise.leaderboardservice.dto.PortfolioAssetResponse;
 import com.tradewise.leaderboardservice.dto.PortfolioResponse;
-import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.AbstractMap;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @Service
 @Slf4j
 public class LeaderboardService {
 
+    private static final int LEADERBOARD_SIZE = 10;
+    private static final Duration CALL_TIMEOUT = Duration.ofSeconds(15);
+
+    /** Ranked entries with the real owner email (never returned as-is). */
+    private record RankedEntry(LeaderboardEntryResponse entry, String ownerEmail) {}
+
+    private record PortfolioSnapshot(PortfolioResponse portfolio, List<PortfolioAssetResponse> assets) {}
+
     private final WebClient webClient;
-    private volatile List<LeaderboardEntryResponse> cachedLeaderboard = List.of();
+    private final AtomicBoolean updating = new AtomicBoolean(false);
+    private volatile List<RankedEntry> cachedLeaderboard = List.of();
 
     @Value("${portfolio.service.url}")
     private String portfolioServiceUrl;
@@ -40,27 +54,44 @@ public class LeaderboardService {
         this.webClient = webClientBuilder.build();
     }
 
-    public List<LeaderboardEntryResponse> getLeaderboard() {
-        return List.copyOf(cachedLeaderboard);
+    public List<LeaderboardEntryResponse> getLeaderboard(String viewerEmail) {
+        return cachedLeaderboard.stream()
+                .map(ranked -> {
+                    LeaderboardEntryResponse source = ranked.entry();
+                    return new LeaderboardEntryResponse(
+                            source.getRank(),
+                            source.getPortfolioName(),
+                            source.getUserEmail(),
+                            source.getTotalReturnPercent(),
+                            source.getTotalInvested(),
+                            source.getMarketValue(),
+                            source.getAssetCount(),
+                            viewerEmail != null && viewerEmail.equalsIgnoreCase(ranked.ownerEmail()));
+                })
+                .toList();
     }
 
-    @PostConstruct
+    @EventListener(ApplicationReadyEvent.class)
     public void initializeLeaderboard() {
         updateLeaderboard();
     }
 
-    // Dev-friendly refresh. Change back to 3600000 later if you want hourly updates.
-    @Scheduled(fixedRate = 60000)
+    @Scheduled(fixedRateString = "${leaderboard.refresh-ms:60000}", initialDelayString = "${leaderboard.refresh-ms:60000}")
     public void updateLeaderboard() {
+        if (!updating.compareAndSet(false, true)) {
+            log.debug("Leaderboard update already running, skipping");
+            return;
+        }
         log.info("Starting leaderboard update...");
 
         fetchPortfolioIds()
                 .flatMap(this::fetchPortfolioSnapshot, 8)
                 .collectList()
                 .flatMap(this::buildLeaderboard)
+                .doFinally(signal -> updating.set(false))
                 .subscribe(
                         ranked -> log.info("Leaderboard update successful. Cached {} entries.", ranked.size()),
-                        error -> log.error("Error updating leaderboard", error)
+                        error -> log.warn("Leaderboard update failed (keeping previous ranking): {}", error.getMessage())
                 );
     }
 
@@ -68,26 +99,19 @@ public class LeaderboardService {
         return webClient.get()
                 .uri(portfolioServiceUrl + "/api/portfolios/internal/ids")
                 .retrieve()
-                .bodyToFlux(UUID.class);
+                .bodyToFlux(UUID.class)
+                .timeout(CALL_TIMEOUT);
     }
 
     private Mono<PortfolioSnapshot> fetchPortfolioSnapshot(UUID portfolioId) {
-        return Mono.zip(
-                        fetchPortfolioDetails(portfolioId),
-                        fetchAssetsForPortfolio(portfolioId).collectList()
-                )
-                .flatMap(tuple -> {
-                    PortfolioResponse portfolio = tuple.getT1();
-                    List<PortfolioAssetResponse> assets = tuple.getT2();
-
-                    if (assets.isEmpty()) {
-                        return Mono.empty();
-                    }
-
-                    return Mono.just(new PortfolioSnapshot(portfolio, assets));
-                })
-                .doOnError(error -> log.warn("Failed to build portfolio snapshot for {}", portfolioId, error))
-                .onErrorResume(error -> Mono.empty());
+        return Mono.zip(fetchPortfolioDetails(portfolioId), fetchAssetsForPortfolio(portfolioId).collectList())
+                .flatMap(tuple -> tuple.getT2().isEmpty()
+                        ? Mono.<PortfolioSnapshot>empty()
+                        : Mono.just(new PortfolioSnapshot(tuple.getT1(), tuple.getT2())))
+                .onErrorResume(error -> {
+                    log.warn("Failed to build portfolio snapshot for {}: {}", portfolioId, error.getMessage());
+                    return Mono.empty();
+                });
     }
 
     private Mono<PortfolioResponse> fetchPortfolioDetails(UUID portfolioId) {
@@ -95,8 +119,7 @@ public class LeaderboardService {
                 .uri(portfolioServiceUrl + "/api/portfolios/" + portfolioId + "/analytics/internal")
                 .retrieve()
                 .bodyToMono(PortfolioResponse.class)
-                .doOnError(error -> log.warn("Failed to fetch portfolio details for {}", portfolioId, error))
-                .onErrorResume(error -> Mono.empty());
+                .timeout(CALL_TIMEOUT);
     }
 
     private Flux<PortfolioAssetResponse> fetchAssetsForPortfolio(UUID portfolioId) {
@@ -104,98 +127,97 @@ public class LeaderboardService {
                 .uri(portfolioServiceUrl + "/api/portfolios/" + portfolioId + "/assets/internal")
                 .retrieve()
                 .bodyToFlux(PortfolioAssetResponse.class)
-                .doOnError(error -> log.warn("Failed to fetch assets for portfolio {}", portfolioId, error))
-                .onErrorResume(error -> Flux.empty());
+                .timeout(CALL_TIMEOUT);
     }
 
-    private Mono<List<LeaderboardEntryResponse>> buildLeaderboard(List<PortfolioSnapshot> snapshots) {
+    private Mono<List<RankedEntry>> buildLeaderboard(List<PortfolioSnapshot> snapshots) {
         if (snapshots.isEmpty()) {
-            this.cachedLeaderboard = List.of();
+            cachedLeaderboard = List.of();
             return Mono.just(List.of());
         }
 
         Set<String> symbols = snapshots.stream()
                 .flatMap(snapshot -> snapshot.assets().stream())
-                .map(PortfolioAssetResponse::getSymbol)
+                .map(asset -> asset.getSymbol().toUpperCase(Locale.ROOT))
                 .collect(Collectors.toSet());
 
-        return fetchCurrentPrices(symbols)
-                .map(priceMap -> {
-                    List<LeaderboardEntryResponse> entries = snapshots.stream()
-                            .map(snapshot -> calculatePortfolioAnalytics(snapshot, priceMap))
-                            .sorted(Comparator.comparing(LeaderboardEntryResponse::getTotalReturnPercent).reversed())
-                            .collect(Collectors.toList());
+        return fetchCurrentPrices(symbols).map(prices -> {
+            List<RankedEntry> sorted = snapshots.stream()
+                    .map(snapshot -> score(snapshot, prices))
+                    .sorted(Comparator.comparing((RankedEntry r) -> r.entry().getTotalReturnPercent()).reversed()
+                            .thenComparing(r -> r.entry().getPortfolioName()))
+                    .limit(LEADERBOARD_SIZE)
+                    .toList();
 
-                    AtomicInteger rank = new AtomicInteger(1);
-                    List<LeaderboardEntryResponse> ranked = entries.stream()
-                            .peek(entry -> entry.setRank(rank.getAndIncrement()))
-                            .limit(10)
-                            .collect(Collectors.toList());
+            List<RankedEntry> ranked = new ArrayList<>(sorted.size());
+            for (int i = 0; i < sorted.size(); i++) {
+                sorted.get(i).entry().setRank(i + 1);
+                ranked.add(sorted.get(i));
+            }
+            cachedLeaderboard = List.copyOf(ranked);
+            return ranked;
+        });
+    }
 
-                    this.cachedLeaderboard = List.copyOf(ranked);
-                    return ranked;
+    /** Batch price lookup (served from market-data-service's cache). Missing symbols fall back to cost. */
+    private Mono<Map<String, BigDecimal>> fetchCurrentPrices(Set<String> symbols) {
+        if (symbols.isEmpty()) {
+            return Mono.just(Map.of());
+        }
+        String url = UriComponentsBuilder.fromHttpUrl(marketDataServiceUrl)
+                .path("/api/market-data/prices/internal")
+                .queryParam("symbols", String.join(",", symbols))
+                .toUriString();
+        return webClient.get()
+                .uri(url)
+                .retrieve()
+                .bodyToMono(new ParameterizedTypeReference<Map<String, BigDecimal>>() {})
+                .timeout(Duration.ofSeconds(60))
+                .onErrorResume(error -> {
+                    log.warn("Failed to fetch prices, ranking on cost basis: {}", error.getMessage());
+                    return Mono.just(Map.of());
                 });
     }
 
-    private Mono<Map<String, BigDecimal>> fetchCurrentPrices(Set<String> symbols) {
-        return Flux.fromIterable(symbols)
-                .flatMap(symbol ->
-                                fetchCurrentPrice(symbol)
-                                        .map(price -> new AbstractMap.SimpleEntry<>(symbol, price)),
-                        8
-                )
-                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
-    }
+    static RankedEntry score(PortfolioSnapshot snapshot, Map<String, BigDecimal> currentPrices) {
+        BigDecimal invested = BigDecimal.ZERO;
+        BigDecimal marketValue = BigDecimal.ZERO;
 
-    private LeaderboardEntryResponse calculatePortfolioAnalytics(
-            PortfolioSnapshot snapshot,
-            Map<String, BigDecimal> currentPrices
-    ) {
-        List<PortfolioAssetResponse> assets = snapshot.assets();
-
-        BigDecimal totalPurchaseCost = assets.stream()
-                .map(asset -> asset.getPurchasePrice().multiply(asset.getQuantity()))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        if (totalPurchaseCost.compareTo(BigDecimal.ZERO) == 0) {
-            return new LeaderboardEntryResponse(
-                    0,
-                    snapshot.portfolio().getName(),
-                    snapshot.portfolio().getUserEmail(),
-                    BigDecimal.ZERO
-            );
+        for (PortfolioAssetResponse asset : snapshot.assets()) {
+            BigDecimal quantity = asset.getQuantity();
+            BigDecimal cost = asset.getPurchasePrice().multiply(quantity);
+            invested = invested.add(cost);
+            BigDecimal price = currentPrices.get(asset.getSymbol().toUpperCase(Locale.ROOT));
+            marketValue = marketValue.add(price == null ? cost : price.multiply(quantity));
         }
 
-        BigDecimal totalMarketValue = assets.stream()
-                .map(asset -> currentPrices
-                        .getOrDefault(asset.getSymbol(), asset.getPurchasePrice())
-                        .multiply(asset.getQuantity()))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        BigDecimal totalReturnPercent = totalMarketValue.subtract(totalPurchaseCost)
-                .divide(totalPurchaseCost, 4, RoundingMode.HALF_UP)
+        BigDecimal returnPercent = invested.signum() == 0 ? BigDecimal.ZERO
+                : marketValue.subtract(invested).divide(invested, 6, RoundingMode.HALF_UP)
                 .multiply(BigDecimal.valueOf(100));
 
-        return new LeaderboardEntryResponse(
+        String owner = snapshot.portfolio().getUserEmail();
+        LeaderboardEntryResponse entry = new LeaderboardEntryResponse(
                 0,
                 snapshot.portfolio().getName(),
-                snapshot.portfolio().getUserEmail(),
-                totalReturnPercent
-        );
+                maskEmail(owner),
+                returnPercent.setScale(2, RoundingMode.HALF_UP),
+                invested.setScale(2, RoundingMode.HALF_UP),
+                marketValue.setScale(2, RoundingMode.HALF_UP),
+                snapshot.assets().size(),
+                false);
+        return new RankedEntry(entry, owner);
     }
 
-    private Mono<BigDecimal> fetchCurrentPrice(String symbol) {
-        return webClient.get()
-                .uri(marketDataServiceUrl + "/api/market-data/" + symbol + "/internal")
-                .retrieve()
-                .bodyToMono(String.class)
-                .map(BigDecimal::new)
-                .doOnError(error -> log.warn("Failed to fetch current price for symbol {}", symbol, error))
-                .onErrorResume(error -> Mono.empty());
+    static String maskEmail(String email) {
+        if (email == null || email.isBlank()) {
+            return "anonymous";
+        }
+        int at = email.indexOf('@');
+        if (at <= 0) {
+            return email.charAt(0) + "***";
+        }
+        String local = email.substring(0, at);
+        String visible = local.length() <= 2 ? local.substring(0, 1) : local.substring(0, 2);
+        return visible + "***" + email.substring(at);
     }
-
-    private record PortfolioSnapshot(
-            PortfolioResponse portfolio,
-            List<PortfolioAssetResponse> assets
-    ) {}
 }

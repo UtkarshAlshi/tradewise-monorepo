@@ -16,4 +16,7 @@ public class StrategyResponse {
     private String description;
     private LocalDateTime createdAt;
     private String userEmail;
+    private int buyRules;
+    private int sellRules;
+    private int totalConditions;
 }

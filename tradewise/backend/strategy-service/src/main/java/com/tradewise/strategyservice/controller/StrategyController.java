@@ -27,16 +27,7 @@ public class StrategyController {
             @RequestHeader("X-User-Email") String userEmail) {
 
         Strategy savedStrategy = strategyService.createStrategy(request, userEmail);
-
-        StrategyResponse response = new StrategyResponse(
-                savedStrategy.getId(),
-                savedStrategy.getName(),
-                savedStrategy.getDescription(),
-                savedStrategy.getCreatedAt(),
-                savedStrategy.getUserEmail()
-        );
-
-        return new ResponseEntity<>(response, HttpStatus.CREATED);
+        return new ResponseEntity<>(StrategyService.toResponse(savedStrategy), HttpStatus.CREATED);
     }
 
     @GetMapping
@@ -45,6 +36,23 @@ public class StrategyController {
         return ResponseEntity.ok(strategyService.getStrategiesByUser(userEmail));
     }
 
+    /** Full definition (rules + conditions) of one of the current user's strategies. */
+    @GetMapping("/{id}")
+    public ResponseEntity<InternalStrategyResponse> getStrategy(
+            @PathVariable UUID id,
+            @RequestHeader("X-User-Email") String userEmail) {
+        return ResponseEntity.ok(strategyService.getStrategyById(id, userEmail));
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteStrategy(
+            @PathVariable UUID id,
+            @RequestHeader("X-User-Email") String userEmail) {
+        strategyService.deleteStrategy(id, userEmail);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Used by backtesting/notification services. Blocked by the gateway. */
     @GetMapping("/{id}/internal")
     public ResponseEntity<InternalStrategyResponse> getStrategyForBacktest(
             @PathVariable UUID id,

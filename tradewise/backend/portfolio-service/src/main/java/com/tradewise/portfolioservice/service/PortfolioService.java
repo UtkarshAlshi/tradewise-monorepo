@@ -2,8 +2,11 @@ package com.tradewise.portfolioservice.service;
 
 import com.tradewise.portfolioservice.dto.AddAssetRequest;
 import com.tradewise.portfolioservice.dto.CreatePortfolioRequest;
+import com.tradewise.portfolioservice.dto.UpdatePortfolioRequest;
 import com.tradewise.portfolioservice.dto.response.PortfolioAssetResponse;
 import com.tradewise.portfolioservice.dto.response.PortfolioResponse;
+import com.tradewise.portfolioservice.exception.ForbiddenException;
+import com.tradewise.portfolioservice.exception.ResourceNotFoundException;
 import com.tradewise.portfolioservice.model.Portfolio;
 import com.tradewise.portfolioservice.model.PortfolioAsset;
 import com.tradewise.portfolioservice.repository.PortfolioAssetRepository;
@@ -12,8 +15,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 @Service
 public class PortfolioService {
@@ -28,88 +31,87 @@ public class PortfolioService {
     }
 
     @Transactional
-    public Portfolio createPortfolio(CreatePortfolioRequest request, String userEmail) {
+    public PortfolioResponse createPortfolio(CreatePortfolioRequest request, String userEmail) {
         Portfolio portfolio = Portfolio.builder()
                 .name(request.getName().trim())
-                .description(request.getDescription())
+                .description(trimToNull(request.getDescription()))
                 .userEmail(userEmail)
                 .build();
 
-        return portfolioRepository.save(portfolio);
+        return toResponse(portfolioRepository.save(portfolio));
     }
 
     @Transactional(readOnly = true)
     public List<PortfolioResponse> getPortfoliosByUser(String userEmail) {
-        return portfolioRepository.findByUserEmail(userEmail).stream()
-                .map(portfolio -> new PortfolioResponse(
-                        portfolio.getId(),
-                        portfolio.getName(),
-                        portfolio.getDescription(),
-                        portfolio.getCreatedAt(),
-                        portfolio.getUserEmail()
-                ))
-                .collect(Collectors.toList());
+        return portfolioRepository.findByUserEmailOrderByCreatedAtDesc(userEmail).stream()
+                .map(PortfolioService::toResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public PortfolioResponse getPortfolio(UUID portfolioId, String userEmail) {
+        return toResponse(findOwnedPortfolio(portfolioId, userEmail));
     }
 
     @Transactional
-    public PortfolioAsset addAssetToPortfolio(UUID portfolioId, AddAssetRequest request, String userEmail) {
-        Portfolio portfolio = portfolioRepository.findById(portfolioId)
-                .orElseThrow(() -> new RuntimeException("Portfolio not found with id: " + portfolioId));
+    public PortfolioResponse updatePortfolio(UUID portfolioId, UpdatePortfolioRequest request, String userEmail) {
+        Portfolio portfolio = findOwnedPortfolio(portfolioId, userEmail);
+        portfolio.setName(request.getName().trim());
+        portfolio.setDescription(trimToNull(request.getDescription()));
+        return toResponse(portfolioRepository.save(portfolio));
+    }
 
-        if (!portfolio.getUserEmail().equals(userEmail)) {
-            throw new RuntimeException("Access Denied: You do not own this portfolio.");
-        }
+    @Transactional
+    public void deletePortfolio(UUID portfolioId, String userEmail) {
+        // Cascade + orphanRemoval on Portfolio.assets deletes the holdings too.
+        portfolioRepository.delete(findOwnedPortfolio(portfolioId, userEmail));
+    }
+
+    @Transactional
+    public PortfolioAssetResponse addAssetToPortfolio(UUID portfolioId, AddAssetRequest request, String userEmail) {
+        Portfolio portfolio = findOwnedPortfolio(portfolioId, userEmail);
 
         PortfolioAsset newAsset = PortfolioAsset.builder()
                 .portfolio(portfolio)
-                .symbol(request.getSymbol().toUpperCase())
+                .symbol(request.getSymbol().trim().toUpperCase(Locale.ROOT))
                 .quantity(request.getQuantity())
                 .purchasePrice(request.getPurchasePrice())
                 .purchaseDate(request.getPurchaseDate())
                 .build();
 
-        return portfolioAssetRepository.save(newAsset);
+        return toResponse(portfolioAssetRepository.save(newAsset));
     }
 
     @Transactional(readOnly = true)
     public List<PortfolioAssetResponse> getAssetsForPortfolio(UUID portfolioId, String userEmail) {
-        Portfolio portfolio = portfolioRepository.findById(portfolioId)
-                .orElseThrow(() -> new RuntimeException("Portfolio not found with id: " + portfolioId));
+        findOwnedPortfolio(portfolioId, userEmail);
+        return assetsOf(portfolioId);
+    }
 
-        if (!portfolio.getUserEmail().equals(userEmail)) {
-            throw new RuntimeException("Access Denied: You do not own this portfolio.");
-        }
-
-        return portfolioAssetRepository.findAllByPortfolioId(portfolioId).stream()
-                .map(asset -> new PortfolioAssetResponse(
-                        asset.getId(),
-                        asset.getSymbol(),
-                        asset.getQuantity(),
-                        asset.getPurchasePrice(),
-                        asset.getPurchaseDate(),
-                        asset.getPortfolio().getId()
-                ))
-                .collect(Collectors.toList());
+    @Transactional(readOnly = true)
+    public List<PortfolioAssetResponse> getAllAssetsForUser(String userEmail) {
+        return portfolioAssetRepository.findAllByPortfolioUserEmailOrderByPurchaseDateDesc(userEmail).stream()
+                .map(PortfolioService::toResponse)
+                .toList();
     }
 
     @Transactional
     public void deleteAssetFromPortfolio(UUID portfolioId, UUID assetId, String userEmail) {
-        Portfolio portfolio = portfolioRepository.findById(portfolioId)
-                .orElseThrow(() -> new RuntimeException("Portfolio not found with id: " + portfolioId));
+        findOwnedPortfolio(portfolioId, userEmail);
 
         PortfolioAsset asset = portfolioAssetRepository.findById(assetId)
-                .orElseThrow(() -> new RuntimeException("Asset not found with id: " + assetId));
-
-        if (!portfolio.getUserEmail().equals(userEmail)) {
-            throw new RuntimeException("Access Denied: You do not own this portfolio.");
-        }
+                .orElseThrow(() -> new ResourceNotFoundException("Asset not found"));
 
         if (!asset.getPortfolio().getId().equals(portfolioId)) {
-            throw new RuntimeException("Access Denied: Asset does not belong to this portfolio.");
+            // Do not reveal that the asset exists in another portfolio.
+            throw new ResourceNotFoundException("Asset not found");
         }
 
+        asset.getPortfolio().getAssets().remove(asset);
         portfolioAssetRepository.delete(asset);
     }
+
+    // ---- Internal (service-to-service) operations, blocked at the gateway ----
 
     @Transactional(readOnly = true)
     public List<UUID> getAllPortfolioIds() {
@@ -119,30 +121,61 @@ public class PortfolioService {
     @Transactional(readOnly = true)
     public PortfolioResponse getPortfolioForAnalytics(UUID portfolioId) {
         return portfolioRepository.findById(portfolioId)
-                .map(portfolio -> new PortfolioResponse(
-                        portfolio.getId(),
-                        portfolio.getName(),
-                        portfolio.getDescription(),
-                        portfolio.getCreatedAt(),
-                        portfolio.getUserEmail()
-                ))
-                .orElseThrow(() -> new RuntimeException("Portfolio not found with id: " + portfolioId));
+                .map(PortfolioService::toResponse)
+                .orElseThrow(() -> new ResourceNotFoundException("Portfolio not found"));
     }
 
     @Transactional(readOnly = true)
     public List<PortfolioAssetResponse> getAssetsForPortfolioInternal(UUID portfolioId) {
-        Portfolio portfolio = portfolioRepository.findById(portfolioId)
-                .orElseThrow(() -> new RuntimeException("Portfolio not found with id: " + portfolioId));
+        if (!portfolioRepository.existsById(portfolioId)) {
+            throw new ResourceNotFoundException("Portfolio not found");
+        }
+        return assetsOf(portfolioId);
+    }
 
-        return portfolioAssetRepository.findAllByPortfolioId(portfolioId).stream()
-                .map(asset -> new PortfolioAssetResponse(
-                        asset.getId(),
-                        asset.getSymbol(),
-                        asset.getQuantity(),
-                        asset.getPurchasePrice(),
-                        asset.getPurchaseDate(),
-                        portfolio.getId()
-                ))
-                .collect(Collectors.toList());
+    // ---- helpers ----
+
+    private Portfolio findOwnedPortfolio(UUID portfolioId, String userEmail) {
+        Portfolio portfolio = portfolioRepository.findById(portfolioId)
+                .orElseThrow(() -> new ResourceNotFoundException("Portfolio not found"));
+
+        if (!portfolio.getUserEmail().equalsIgnoreCase(userEmail)) {
+            throw new ForbiddenException("You do not own this portfolio");
+        }
+        return portfolio;
+    }
+
+    private List<PortfolioAssetResponse> assetsOf(UUID portfolioId) {
+        return portfolioAssetRepository.findAllByPortfolioIdOrderByPurchaseDateDesc(portfolioId).stream()
+                .map(PortfolioService::toResponse)
+                .toList();
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    static PortfolioResponse toResponse(Portfolio portfolio) {
+        return new PortfolioResponse(
+                portfolio.getId(),
+                portfolio.getName(),
+                portfolio.getDescription(),
+                portfolio.getCreatedAt(),
+                portfolio.getUserEmail()
+        );
+    }
+
+    static PortfolioAssetResponse toResponse(PortfolioAsset asset) {
+        return new PortfolioAssetResponse(
+                asset.getId(),
+                asset.getSymbol(),
+                asset.getQuantity(),
+                asset.getPurchasePrice(),
+                asset.getPurchaseDate(),
+                asset.getPortfolio().getId()
+        );
     }
 }
