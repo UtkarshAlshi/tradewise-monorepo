@@ -1,28 +1,17 @@
 import { apiFetch } from "@/lib/api/client";
 import type { LoginResponse, UserResponse } from "@/types/auth";
 
-export type RegisterRequest = {
+export type Credentials = {
   email: string;
   password: string;
 };
 
-export type LoginRequest = {
-  email: string;
-  password: string;
-};
-
-export function registerUser(payload: RegisterRequest) {
-  return apiFetch<UserResponse>("/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export function registerUser(payload: Credentials) {
+  return apiFetch<UserResponse>("/api/auth/register", { method: "POST", body: JSON.stringify(payload) });
 }
 
-export function loginUser(payload: LoginRequest) {
-  return apiFetch<LoginResponse>("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export function loginUser(payload: Credentials) {
+  return apiFetch<LoginResponse>("/api/auth/login", { method: "POST", body: JSON.stringify(payload) });
 }
 
 export function getCurrentUser(token: string) {

@@ -2,6 +2,7 @@
 
 import { Trash2 } from "lucide-react";
 import type { StrategyCondition } from "@/types/strategy";
+import { OPERATOR_LABELS, describeCondition, needsPeriod } from "@/lib/utils/strategy";
 
 type Props = {
   condition: StrategyCondition;
@@ -12,10 +13,6 @@ type Props = {
 const indicators = ["PRICE", "SMA", "EMA", "RSI"] as const;
 const operators = ["GREATER_THAN", "LESS_THAN", "CROSSES_ABOVE", "CROSSES_BELOW"] as const;
 const indicatorBTypes = ["VALUE", "INDICATOR"] as const;
-
-function needsPeriod(indicator: string) {
-  return indicator !== "PRICE";
-}
 
 export function ConditionRow({ condition, onChange, onRemove }: Props) {
   const needsPeriodA = needsPeriod(condition.indicatorA);
@@ -64,13 +61,13 @@ export function ConditionRow({ condition, onChange, onRemove }: Props) {
   return (
     <div className="rounded-xl border border-border bg-slate-950/30 p-4">
       <div className="mb-4 flex items-center justify-between">
-        <p className="text-sm font-semibold text-slate-100">Condition</p>
-        <button className="secondary-btn px-3" type="button" onClick={onRemove}>
+        <p className="text-sm font-semibold text-slate-100">{describeCondition(condition)}</p>
+        <button className="secondary-btn px-3" type="button" aria-label="Remove condition" onClick={onRemove}>
           <Trash2 className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <div>
           <label className="field-label">Indicator A</label>
           <select
@@ -115,14 +112,14 @@ export function ConditionRow({ condition, onChange, onRemove }: Props) {
           >
             {operators.map((operator) => (
               <option key={operator} value={operator}>
-                {operator}
+                {OPERATOR_LABELS[operator]}
               </option>
             ))}
           </select>
         </div>
 
         <div>
-          <label className="field-label">Indicator B type</label>
+          <label className="field-label">Compare with</label>
           <select
             className="field-input"
             value={condition.indicatorBType}
@@ -132,17 +129,18 @@ export function ConditionRow({ condition, onChange, onRemove }: Props) {
           >
             {indicatorBTypes.map((type) => (
               <option key={type} value={type}>
-                {type}
+                {type === "VALUE" ? "Fixed value" : "Another indicator"}
               </option>
             ))}
           </select>
         </div>
 
         <div>
-          <label className="field-label">Indicator B value</label>
+          <label className="field-label">{condition.indicatorBType === "VALUE" ? "Value" : "Indicator B"}</label>
           {condition.indicatorBType === "VALUE" ? (
             <input
               className="field-input"
+              inputMode="decimal"
               value={condition.indicatorBValue}
               onChange={(e) =>
                 onChange({
