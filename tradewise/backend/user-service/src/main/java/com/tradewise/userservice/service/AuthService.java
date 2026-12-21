@@ -1,14 +1,19 @@
 package com.tradewise.userservice.service;
 
+import com.tradewise.userservice.dto.LoginRequest;
 import com.tradewise.userservice.dto.RegisterRequest;
+import com.tradewise.userservice.dto.response.LoginResponse;
+import com.tradewise.userservice.dto.response.UserResponse;
+import com.tradewise.userservice.exception.EmailAlreadyExistsException;
+import com.tradewise.userservice.exception.InvalidCredentialsException;
 import com.tradewise.userservice.model.User;
 import com.tradewise.userservice.repository.UserRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import com.tradewise.userservice.dto.LoginRequest;
-import com.tradewise.userservice.dto.response.LoginResponse;
-import com.tradewise.userservice.dto.response.UserResponse;
+
+import java.util.Locale;
 
 @Service
 public class AuthService {
@@ -17,55 +22,56 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
 
-    // Spring injects the beans we need
     public AuthService(UserRepository userRepository,
                        PasswordEncoder passwordEncoder,
-                       JwtUtil jwtUtil) { // <-- ADD jwtUtil
+                       JwtUtil jwtUtil) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
-        this.jwtUtil = jwtUtil; // <-- ADD THIS
+        this.jwtUtil = jwtUtil;
     }
 
-    @Transactional // Ensures this method runs as a single database transaction
+    /**
+     * Emails are case-insensitive identifiers. Every service keys user data by email,
+     * so normalising here prevents "User@x.com" and "user@x.com" becoming two accounts.
+     */
+    public static String normalizeEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    @Transactional
     public User registerUser(RegisterRequest request) {
-        // 1. Check if user already exists
-        if (userRepository.findByEmail(request.getEmail()).isPresent()) {
-            throw new RuntimeException("Error: Email is already taken!");
+        String email = normalizeEmail(request.getEmail());
+
+        if (userRepository.findByEmailIgnoreCase(email).isPresent()) {
+            throw new EmailAlreadyExistsException("Email is already registered");
         }
 
-        // 2. Create new user's account
         User user = new User();
-        user.setEmail(request.getEmail());
-
-        // 3. Hash the password before saving
+        user.setEmail(email);
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
 
-        // 4. Save to the database
-        return userRepository.save(user);
+        try {
+            return userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException ex) {
+            // Two concurrent registrations for the same email: the unique constraint wins.
+            throw new EmailAlreadyExistsException("Email is already registered");
+        }
     }
 
+    @Transactional(readOnly = true)
     public LoginResponse loginUser(LoginRequest request) {
+        User user = userRepository.findByEmailIgnoreCase(normalizeEmail(request.getEmail()))
+                .orElseThrow(InvalidCredentialsException::new);
 
-        // 1. Find user by email
-        User user = userRepository.findByEmail(request.getEmail())
-                .orElseThrow(() -> new RuntimeException("Invalid email or password")); // Generic message
-
-        // 2. Check password
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
-            throw new RuntimeException("Invalid email or password"); // Generic message
+            throw new InvalidCredentialsException();
         }
 
-        // 3. Generate JWT
         String token = jwtUtil.generateToken(user);
+        return new LoginResponse(token, toResponse(user));
+    }
 
-        // 4. Create UserResponse (the one you built)
-        UserResponse userResponse = new UserResponse(
-                user.getId(),
-                user.getEmail(),
-                user.getCreatedAt()
-        );
-
-        // 5. Return the full LoginResponse
-        return new LoginResponse(token, userResponse);
+    public static UserResponse toResponse(User user) {
+        return new UserResponse(user.getId(), user.getEmail(), user.getCreatedAt());
     }
 }

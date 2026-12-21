@@ -2,7 +2,9 @@ package com.tradewise.portfolioservice.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -12,6 +14,8 @@ import java.time.LocalDateTime;
 public class AddAssetRequest {
 
     @NotBlank(message = "Symbol is required")
+    @Size(max = 20, message = "Symbol must be at most 20 characters")
+    @Pattern(regexp = "^\\s*[A-Za-z0-9.:_\\-]+\\s*$", message = "Symbol contains invalid characters")
     private String symbol; // e.g., "AAPL", "BTC-USD"
 
     @NotNull(message = "Quantity is required")

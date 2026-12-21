@@ -1,7 +1,7 @@
 export type PortfolioResponse = {
   id: string;
   name: string;
-  description?: string;
+  description?: string | null;
   createdAt: string;
   userEmail: string;
 };
@@ -10,6 +10,8 @@ export type CreatePortfolioRequest = {
   name: string;
   description?: string;
 };
+
+export type UpdatePortfolioRequest = CreatePortfolioRequest;
 
 export type PortfolioAssetResponse = {
   id: string;

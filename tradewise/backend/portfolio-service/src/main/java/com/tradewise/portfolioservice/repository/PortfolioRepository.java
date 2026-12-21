@@ -9,7 +9,7 @@ import java.util.UUID;
 
 @Repository
 public interface PortfolioRepository extends JpaRepository<Portfolio, UUID> {
-    List<Portfolio> findByUserEmail(String userEmail);
+    List<Portfolio> findByUserEmailOrderByCreatedAtDesc(String userEmail);
 
     @Query("SELECT p.id FROM Portfolio p")
     List<UUID> findAllIds();

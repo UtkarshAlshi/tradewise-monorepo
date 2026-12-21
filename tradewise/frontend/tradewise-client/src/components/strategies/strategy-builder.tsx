@@ -7,14 +7,16 @@ import { useCreateStrategy } from "@/hooks/use-strategies";
 import { RuleCard } from "@/components/strategies/rule-card";
 import { ConditionRow } from "@/components/strategies/condition-row";
 import { toErrorMessage } from "@/lib/utils/errors";
+import { needsPeriod } from "@/lib/utils/strategy";
 
-function createDefaultCondition(): StrategyCondition {
+function createDefaultCondition(action: "BUY" | "SELL" = "BUY"): StrategyCondition {
+  // Classic RSI mean reversion: buy when oversold, sell when overbought.
   return {
     indicatorA: "RSI",
     indicatorAParams: { period: "14" },
-    operator: "LESS_THAN",
+    operator: action === "BUY" ? "LESS_THAN" : "GREATER_THAN",
     indicatorBType: "VALUE",
-    indicatorBValue: "30",
+    indicatorBValue: action === "BUY" ? "30" : "70",
     indicatorBParams: {},
   };
 }
@@ -22,12 +24,8 @@ function createDefaultCondition(): StrategyCondition {
 function createDefaultRule(action: "BUY" | "SELL"): StrategyRule {
   return {
     action,
-    conditions: [createDefaultCondition()],
+    conditions: [createDefaultCondition(action)],
   };
-}
-
-function needsPeriod(indicator: string) {
-  return indicator === "SMA" || indicator === "EMA" || indicator === "RSI";
 }
 
 function normalizeCondition(condition: StrategyCondition): StrategyCondition {
@@ -82,31 +80,40 @@ function normalizePayload(payload: CreateStrategyRequest): CreateStrategyRequest
   };
 }
 
+function isValidPeriod(value: string | undefined) {
+  if (!value || !/^\d+$/.test(value.trim())) return false;
+  const period = Number(value);
+  return period >= 1 && period <= 500;
+}
+
 function validatePayload(payload: CreateStrategyRequest) {
   if (!payload.name.trim()) return "Strategy name is required";
+  if (payload.name.trim().length < 3) return "Strategy name must be at least 3 characters";
+  if (payload.name.trim().length > 100) return "Strategy name must be at most 100 characters";
+  if ((payload.description ?? "").length > 500) return "Description must be at most 500 characters";
   if (payload.rules.length === 0) return "At least one rule is required";
   if (!payload.rules.some((rule) => rule.action === "BUY")) return "At least one BUY rule is required";
-  if (!payload.rules.some((rule) => rule.action === "SELL")) return "At least one SELL rule is required";
 
   for (const rule of payload.rules) {
     if (!rule.conditions.length) return `Rule ${rule.action} must contain at least one condition`;
 
     for (const condition of rule.conditions) {
-      if (!condition.indicatorA) return "Indicator A is required";
-      if (!condition.operator) return "Operator is required";
-      if (!condition.indicatorBType) return "Indicator B type is required";
-      if (!condition.indicatorBValue) return "Indicator B value is required";
+      if (!condition.indicatorBValue) return "Every condition needs a comparison value";
 
-      if (needsPeriod(condition.indicatorA) && !condition.indicatorAParams?.period?.trim()) {
-        return `Indicator A period is required for ${condition.indicatorA}`;
+      if (needsPeriod(condition.indicatorA) && !isValidPeriod(condition.indicatorAParams?.period)) {
+        return `${condition.indicatorA} period must be a whole number between 1 and 500`;
+      }
+
+      if (condition.indicatorBType === "VALUE" && !Number.isFinite(Number(condition.indicatorBValue))) {
+        return `"${condition.indicatorBValue}" is not a number`;
       }
 
       if (
         condition.indicatorBType === "INDICATOR" &&
         needsPeriod(condition.indicatorBValue) &&
-        !condition.indicatorBParams?.period?.trim()
+        !isValidPeriod(condition.indicatorBParams?.period)
       ) {
-        return `Indicator B period is required for ${condition.indicatorBValue}`;
+        return `${condition.indicatorBValue} period must be a whole number between 1 and 500`;
       }
     }
   }
@@ -148,7 +155,7 @@ export function StrategyBuilder() {
     setForm((current) => ({
       ...current,
       rules: current.rules.map((rule, index) =>
-        index === ruleIndex ? { ...rule, conditions: [...rule.conditions, createDefaultCondition()] } : rule,
+        index === ruleIndex ? { ...rule, conditions: [...rule.conditions, createDefaultCondition(rule.action)] } : rule,
       ),
     }));
   }
@@ -228,6 +235,12 @@ export function StrategyBuilder() {
           </button>
         </RuleCard>
       ))}
+
+      <div className="panel-alt p-4 text-sm text-muted">
+        Conditions inside a rule must <span className="text-slate-200">all</span> hold; if you add several rules with the same
+        action, <span className="text-slate-200">any</span> of them can trigger it. A position is opened when a BUY rule fires and
+        closed when a SELL rule fires. Without a SELL rule, backtests close the position on the last day.
+      </div>
 
       {validationMessage ? <p className="text-sm text-red-300">{validationMessage}</p> : null}
       {mutation.isError ? <p className="text-sm text-red-300">{toErrorMessage(mutation.error)}</p> : null}

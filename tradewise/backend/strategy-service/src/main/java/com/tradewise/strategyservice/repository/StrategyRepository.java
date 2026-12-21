@@ -9,5 +9,5 @@ import java.util.UUID;
 
 @Repository
 public interface StrategyRepository extends JpaRepository<Strategy, UUID> {
-    List<Strategy> findByUserEmail(String userEmail);
+    List<Strategy> findByUserEmailOrderByCreatedAtDesc(String userEmail);
 }

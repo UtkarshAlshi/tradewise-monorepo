@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { AppSidebar } from "@/components/app-shell/app-sidebar";
 import { AppHeader } from "@/components/app-shell/app-header";
 import { NotificationsDrawer } from "@/components/notifications/notifications-drawer";
+import { AlertToast } from "@/components/notifications/alert-toast";
+import { RealtimeProvider } from "@/providers/realtime-provider";
 import { useAuthStore } from "@/store/auth-store";
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -27,13 +29,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen bg-background">
-      <AppSidebar />
-      <div className="flex min-h-screen flex-1 flex-col">
-        <AppHeader />
-        <main className="flex-1">{children}</main>
+    <RealtimeProvider>
+      <div className="flex min-h-screen bg-background">
+        <AppSidebar />
+        <div className="flex min-h-screen min-w-0 flex-1 flex-col">
+          <AppHeader />
+          <main className="flex-1">{children}</main>
+        </div>
+        <NotificationsDrawer />
+        <AlertToast />
       </div>
-      <NotificationsDrawer />
-    </div>
+    </RealtimeProvider>
   );
 }

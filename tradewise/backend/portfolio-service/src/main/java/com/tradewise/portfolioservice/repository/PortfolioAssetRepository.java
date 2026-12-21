@@ -9,5 +9,7 @@ import java.util.UUID;
 
 @Repository
 public interface PortfolioAssetRepository extends JpaRepository<PortfolioAsset, UUID> {
-    List<PortfolioAsset> findAllByPortfolioId(UUID portfolioId);
+    List<PortfolioAsset> findAllByPortfolioIdOrderByPurchaseDateDesc(UUID portfolioId);
+
+    List<PortfolioAsset> findAllByPortfolioUserEmailOrderByPurchaseDateDesc(String userEmail);
 }
