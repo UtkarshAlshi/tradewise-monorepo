@@ -40,6 +40,15 @@ public class LeaderboardService {
 
     private record PortfolioSnapshot(PortfolioResponse portfolio, List<PortfolioAssetResponse> assets) {}
 
+    /** Outcome of loading one portfolio: a snapshot, an empty portfolio (skipped), or a failure. */
+    private record SnapshotResult(PortfolioSnapshot snapshot, boolean failed) {
+        static final SnapshotResult EMPTY = new SnapshotResult(null, false);
+        static final SnapshotResult FAILED = new SnapshotResult(null, true);
+    }
+
+    /** market-data-service accepts at most this many symbols per batch request. */
+    static final int PRICE_BATCH_SIZE = 25;
+
     private final WebClient webClient;
     private final AtomicBoolean updating = new AtomicBoolean(false);
     private volatile List<RankedEntry> cachedLeaderboard = List.of();
@@ -87,7 +96,21 @@ public class LeaderboardService {
         fetchPortfolioIds()
                 .flatMap(this::fetchPortfolioSnapshot, 8)
                 .collectList()
-                .flatMap(this::buildLeaderboard)
+                .flatMap(results -> {
+                    long failed = results.stream().filter(SnapshotResult::failed).count();
+                    if (!results.isEmpty() && failed == results.size()) {
+                        // Portfolio service is down: an all-failed refresh is not an empty platform.
+                        return Mono.error(new IllegalStateException(
+                                "could not load any of " + results.size() + " portfolios"));
+                    }
+                    if (failed > 0) {
+                        log.warn("Ranking without {} of {} portfolios that failed to load", failed, results.size());
+                    }
+                    return buildLeaderboard(results.stream()
+                            .map(SnapshotResult::snapshot)
+                            .filter(java.util.Objects::nonNull)
+                            .toList());
+                })
                 .doFinally(signal -> updating.set(false))
                 .subscribe(
                         ranked -> log.info("Leaderboard update successful. Cached {} entries.", ranked.size()),
@@ -103,14 +126,15 @@ public class LeaderboardService {
                 .timeout(CALL_TIMEOUT);
     }
 
-    private Mono<PortfolioSnapshot> fetchPortfolioSnapshot(UUID portfolioId) {
+    private Mono<SnapshotResult> fetchPortfolioSnapshot(UUID portfolioId) {
         return Mono.zip(fetchPortfolioDetails(portfolioId), fetchAssetsForPortfolio(portfolioId).collectList())
-                .flatMap(tuple -> tuple.getT2().isEmpty()
-                        ? Mono.<PortfolioSnapshot>empty()
-                        : Mono.just(new PortfolioSnapshot(tuple.getT1(), tuple.getT2())))
+                .map(tuple -> tuple.getT2().isEmpty()
+                        ? SnapshotResult.EMPTY
+                        : new SnapshotResult(new PortfolioSnapshot(tuple.getT1(), tuple.getT2()), false))
+                .defaultIfEmpty(SnapshotResult.FAILED)
                 .onErrorResume(error -> {
                     log.warn("Failed to build portfolio snapshot for {}: {}", portfolioId, error.getMessage());
-                    return Mono.empty();
+                    return Mono.just(SnapshotResult.FAILED);
                 });
     }
 
@@ -159,14 +183,29 @@ public class LeaderboardService {
         });
     }
 
-    /** Batch price lookup (served from market-data-service's cache). Missing symbols fall back to cost. */
+    /**
+     * Batch price lookup (served from market-data-service's cache), split into requests of at most
+     * {@value #PRICE_BATCH_SIZE} symbols. Missing symbols fall back to cost.
+     */
     private Mono<Map<String, BigDecimal>> fetchCurrentPrices(Set<String> symbols) {
         if (symbols.isEmpty()) {
             return Mono.just(Map.of());
         }
+        List<String> all = new ArrayList<>(symbols);
+        List<List<String>> batches = new ArrayList<>();
+        for (int from = 0; from < all.size(); from += PRICE_BATCH_SIZE) {
+            batches.add(all.subList(from, Math.min(from + PRICE_BATCH_SIZE, all.size())));
+        }
+        return Flux.fromIterable(batches)
+                .concatMap(this::fetchPriceBatch)
+                .collect(java.util.HashMap<String, BigDecimal>::new, Map::putAll)
+                .map(prices -> (Map<String, BigDecimal>) prices);
+    }
+
+    private Mono<Map<String, BigDecimal>> fetchPriceBatch(List<String> batch) {
         String url = UriComponentsBuilder.fromHttpUrl(marketDataServiceUrl)
                 .path("/api/market-data/prices/internal")
-                .queryParam("symbols", String.join(",", symbols))
+                .queryParam("symbols", String.join(",", batch))
                 .toUriString();
         return webClient.get()
                 .uri(url)
@@ -174,7 +213,8 @@ public class LeaderboardService {
                 .bodyToMono(new ParameterizedTypeReference<Map<String, BigDecimal>>() {})
                 .timeout(Duration.ofSeconds(60))
                 .onErrorResume(error -> {
-                    log.warn("Failed to fetch prices, ranking on cost basis: {}", error.getMessage());
+                    log.warn("Failed to fetch prices for {} symbols, ranking them on cost basis: {}",
+                            batch.size(), error.getMessage());
                     return Mono.just(Map.of());
                 });
     }

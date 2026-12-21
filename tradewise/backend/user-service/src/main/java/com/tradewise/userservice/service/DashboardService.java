@@ -139,22 +139,30 @@ public class DashboardService {
         return points.size() > 24 ? points.subList(points.size() - 24, points.size()) : points;
     }
 
+    /** market-data-service accepts at most this many symbols per batch request. */
+    static final int PRICE_BATCH_SIZE = 25;
+
     private Map<String, BigDecimal> fetchPrices(Set<String> symbols) {
-        if (symbols.isEmpty()) {
-            return Collections.emptyMap();
+        Map<String, BigDecimal> prices = new HashMap<>();
+        List<String> all = new ArrayList<>(symbols);
+        for (int from = 0; from < all.size(); from += PRICE_BATCH_SIZE) {
+            List<String> batch = all.subList(from, Math.min(from + PRICE_BATCH_SIZE, all.size()));
+            String url = UriComponentsBuilder.fromHttpUrl(marketDataServiceUrl)
+                    .path("/api/market-data/prices/internal")
+                    .queryParam("symbols", String.join(",", batch))
+                    .toUriString();
+            try {
+                ResponseEntity<Map<String, BigDecimal>> response = restTemplate.exchange(
+                        url, HttpMethod.GET, null, new ParameterizedTypeReference<Map<String, BigDecimal>>() {});
+                if (response.getBody() != null) {
+                    prices.putAll(response.getBody());
+                }
+            } catch (Exception e) {
+                // Best effort: symbols of a failed batch are valued at cost.
+                log.warn("Could not fetch prices for dashboard: {}", e.getMessage());
+            }
         }
-        String url = UriComponentsBuilder.fromHttpUrl(marketDataServiceUrl)
-                .path("/api/market-data/prices/internal")
-                .queryParam("symbols", String.join(",", symbols))
-                .toUriString();
-        try {
-            ResponseEntity<Map<String, BigDecimal>> response = restTemplate.exchange(
-                    url, HttpMethod.GET, null, new ParameterizedTypeReference<Map<String, BigDecimal>>() {});
-            return response.getBody() == null ? Collections.emptyMap() : new HashMap<>(response.getBody());
-        } catch (Exception e) {
-            log.warn("Could not fetch prices for dashboard: {}", e.getMessage());
-            return Collections.emptyMap();
-        }
+        return prices;
     }
 
     private List<Map<String, Object>> getList(String url, HttpEntity<Void> entity, String label) {

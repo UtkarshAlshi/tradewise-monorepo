@@ -37,7 +37,7 @@ public class MarketDataService {
     private static final Logger logger = LoggerFactory.getLogger(MarketDataService.class);
     private static final Pattern SYMBOL_PATTERN = Pattern.compile("^[A-Z0-9.:_\\-]{1,20}$");
     private static final ZoneId MARKET_ZONE = ZoneId.of("America/New_York");
-    private static final int MAX_BATCH_SYMBOLS = 25;
+    public static final int MAX_BATCH_SYMBOLS = 25;
 
     private record CachedQuote(BigDecimal price, Instant fetchedAt) {}
 
@@ -112,15 +112,23 @@ public class MarketDataService {
         return cached == null ? Optional.empty() : Optional.of(cached.price());
     }
 
-    /** Batch lookup. Symbols without a known price are omitted from the result. */
+    /**
+     * Batch lookup of at most {@value #MAX_BATCH_SYMBOLS} distinct symbols; callers with more must split
+     * the request. Symbols without a known price are omitted from the result.
+     */
     public Map<String, BigDecimal> getLatestPrices(Collection<String> symbols) {
-        Map<String, BigDecimal> result = new LinkedHashMap<>();
-        symbols.stream()
+        List<String> distinct = symbols.stream()
                 .filter(s -> s != null && !s.isBlank())
                 .map(MarketDataService::normalizeSymbol)
                 .distinct()
-                .limit(MAX_BATCH_SYMBOLS)
-                .forEach(symbol -> getLatestPrice(symbol).ifPresent(price -> result.put(symbol, price)));
+                .toList();
+        if (distinct.size() > MAX_BATCH_SYMBOLS) {
+            // Truncating would silently value the dropped symbols at cost in callers' reports.
+            throw new MarketDataException(HttpStatus.BAD_REQUEST,
+                    "At most " + MAX_BATCH_SYMBOLS + " symbols per request, got " + distinct.size());
+        }
+        Map<String, BigDecimal> result = new LinkedHashMap<>();
+        distinct.forEach(symbol -> getLatestPrice(symbol).ifPresent(price -> result.put(symbol, price)));
         return result;
     }
 

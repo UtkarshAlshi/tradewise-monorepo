@@ -111,4 +111,13 @@ class MarketDataServiceTest {
         assertThatThrownBy(() -> service.getHistoricalData("IBM", LocalDate.of(2024, 2, 1), LocalDate.of(2024, 1, 1)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void rejectsOversizedBatchesInsteadOfDroppingSymbols() {
+        List<String> symbols = java.util.stream.IntStream.range(0, 26).mapToObj(i -> "S" + i).toList();
+        assertThatThrownBy(() -> service.getLatestPrices(symbols))
+                .isInstanceOf(MarketDataException.class)
+                .hasMessageContaining("At most 25")
+                .extracting(e -> ((MarketDataException) e).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
 }
