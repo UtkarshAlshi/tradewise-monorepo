@@ -1,21 +1,7 @@
 # TradeWise
 **Distributed Algorithmic Trading Simulation Platform**
 
-A production-style fintech system built using microservices, event-driven architecture, and real-time data pipelines.
-
----
-
-## Why This Project Exists
-
-TradeWise is not just a CRUD application.
-
-It is a system design-focused platform that simulates how real-world trading systems handle:
-
-- Distributed services
-- Real-time market data
-- Asynchronous messaging
-- Strategy execution engines
-- Portfolio analytics
+Eight Spring Boot services and a Next.js client for building portfolios, backtesting rule-based strategies and getting live alerts. Prices stream through Kafka to the browser over WebSocket.
 
 ---
 
@@ -322,19 +308,6 @@ All endpoints go through the gateway and, apart from `/api/auth/**`, need `Autho
 
 ---
 
-## What Makes This Project Strong
-
-This project demonstrates:
-
-- Microservices architecture
-- Gateway-based authentication
-- Event-driven systems (Kafka)
-- Realtime streaming (WebSockets)
-- Distributed system design
-- Fintech-style workflows
-
----
-
 ## Challenges Solved
 
 - Strategy to Backtesting contract mismatch
@@ -352,21 +325,6 @@ This project demonstrates:
 - Kubernetes deployment
 - Broker API integration
 - Advanced analytics dashboards
-
----
-
-## Key Learnings
-
-- Designing loosely coupled systems
-- Handling async vs sync flows
-- Building resilient distributed systems
-- Thinking in terms of service boundaries
-
----
-
-## Note
-
-TradeWise is built as a system design-first project, not just a feature-driven app. It reflects how real-world fintech systems are structured and scaled.
 
 ---
 
